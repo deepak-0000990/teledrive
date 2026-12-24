@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tele2Drive-RS</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <h1>Tele2Drive<span>-RS</span></h1>
+        <nav>
+          <button data-tab="overview" class="active">Overview</button>
+          <button data-tab="files">Files</button>
+          <button data-tab="transfers">Transfers</button>
+          <button data-tab="security">Security</button>
+          <button data-tab="sync">Sync &amp; Cache</button>
+        </nav>
+        <div class="status-pill" id="conn-pill">Disconnected</div>
+      </aside>
+      <main class="content">
+        <section id="tab-overview" class="panel active">
+          <h2>Drive Overview</h2>
+          <div class="cards" id="overview-cards"></div>
+          <div class="actions">
+            <button id="btn-refresh">Refresh Status</button>
+            <button id="btn-sync-push">Push Index</button>
+            <button id="btn-sync-pull">Pull Index</button>
+          </div>
+        </section>
+        <section id="tab-files" class="panel">
+          <h2>Virtual Drive Files</h2>
+          <div class="toolbar">
+            <input id="path-input" value="/" />
+            <button id="btn-ls">Open</button>
+            <button id="btn-mkdir">New Folder</button>
+          </div>
+          <table class="file-table">
+            <thead>
+              <tr><th>Name</th><th>Type</th><th>Size</th><th>Encrypted</th></tr>
+            </thead>
+            <tbody id="file-rows"></tbody>
+          </table>
+        </section>
+        <section id="tab-transfers" class="panel">
+          <h2>Recent Transfers</h2>
+          <pre id="transfers-out">No transfers loaded.</pre>
+        </section>
+        <section id="tab-security" class="panel">
+          <h2>Encryption &amp; Credentials</h2>
+          <p>Credentials are stored using your OS native store (Windows DPAPI / Linux Secret Service).</p>
+          <div id="security-info"></div>
+        </section>
+        <section id="tab-sync" class="panel">
+          <h2>Cache &amp; Synchronization</h2>
+          <div id="cache-info"></div>
+          <div class="actions">
+            <button id="btn-clear-cache">Clear Local Cache</button>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

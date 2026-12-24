@@ -1,0 +1,15 @@
+/target
+desktop/node_modules
+desktop/dist
+desktop/src-tauri/target
+*.session
+*.session-journal
+*.session-wal
+*.session-shm
+*.db
+*.db-wal
+*.db-shm
+recovery*.json
+.env
+.DS_Store
+Thumbs.db

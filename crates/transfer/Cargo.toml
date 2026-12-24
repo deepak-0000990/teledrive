@@ -1,0 +1,27 @@
+[package]
+name = "tele2drive-transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+mime_guess.workspace = true
+sha2.workspace = true
+tele2drive-cache.workspace = true
+tele2drive-core.workspace = true
+tele2drive-storage.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+parking_lot.workspace = true
+tele2drive-crypto.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "tele2drive-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tele2drive-api.workspace = true
+tele2drive-cache.workspace = true
+tele2drive-core.workspace = true
+tele2drive-crypto.workspace = true
+tele2drive-fs.workspace = true
+tele2drive-platform.workspace = true
+tele2drive-security.workspace = true
+tele2drive-storage.workspace = true
+tele2drive-sync.workspace = true
+tele2drive-telegram.workspace = true
+tele2drive-transfer.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+zeroize.workspace = true

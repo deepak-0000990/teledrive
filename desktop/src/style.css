@@ -1,0 +1,52 @@
+:root {
+  --bg: #0f1419;
+  --panel: #161d26;
+  --border: #263140;
+  --text: #e6edf3;
+  --muted: #8b9bb0;
+  --accent: #38bdf8;
+  --ok: #22c55e;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); height: 100vh; }
+.shell { display: flex; height: 100%; }
+.sidebar {
+  width: 220px; background: var(--panel); border-right: 1px solid var(--border);
+  padding: 20px 14px; display: flex; flex-direction: column; gap: 18px;
+}
+.sidebar h1 { font-size: 1.25rem; letter-spacing: 0.3px; }
+.sidebar h1 span { color: var(--accent); }
+.sidebar nav { display: flex; flex-direction: column; gap: 6px; }
+.sidebar nav button {
+  background: transparent; color: var(--muted); border: 0; text-align: left;
+  padding: 9px 12px; border-radius: 6px; cursor: pointer; font-size: 0.92rem;
+}
+.sidebar nav button.active, .sidebar nav button:hover { background: #1f2a38; color: var(--text); }
+.status-pill {
+  margin-top: auto; font-size: 0.8rem; padding: 6px 10px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--muted); text-align: center;
+}
+.status-pill.ok { border-color: var(--ok); color: var(--ok); }
+.content { flex: 1; padding: 24px; overflow-y: auto; }
+.panel { display: none; }
+.panel.active { display: block; }
+h2 { margin-bottom: 16px; font-weight: 600; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.card .label { color: var(--muted); font-size: 0.8rem; }
+.card .value { font-size: 1.15rem; margin-top: 6px; font-weight: 600; }
+.actions, .toolbar { display: flex; gap: 8px; margin-bottom: 14px; }
+button {
+  background: #1f2a38; color: var(--text); border: 1px solid var(--border);
+  padding: 7px 14px; border-radius: 6px; cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+input {
+  flex: 1; background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px;
+}
+.file-table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 8px; overflow: hidden; }
+.file-table th, .file-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.file-table th { color: var(--muted); font-weight: 500; font-size: 0.85rem; }
+pre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; }

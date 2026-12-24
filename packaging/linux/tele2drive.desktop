@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Tele2Drive-RS
+Comment=Cross-platform Telegram-backed virtual drive
+Exec=tele2drive
+Terminal=false
+Type=Application
+Categories=Utility;Network;FileTransfer;
