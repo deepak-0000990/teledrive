@@ -203,6 +203,20 @@ fn prompt_secret(label: &str) -> Result<String> {
     rpassword::prompt_password(label).context("failed to read secret from terminal")
 }
 
+async fn unlock_encryption_if_needed(app: &Tele2DriveApp) -> Result<()> {
+    let (acc, _, _) = app.require_account_and_channel().await?;
+    let has_enc = app
+        .db
+        .get_active_encryption_metadata(&acc.id)
+        .await?
+        .is_some();
+    if (app.config.crypto.encrypt_by_default || has_enc) && !app.crypto.is_unlocked() {
+        let pw = prompt_secret("Encryption passphrase: ")?;
+        app.unlock_encryption(&pw).await?;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -257,19 +271,32 @@ async fn main() -> Result<()> {
                     None => prompt_secret("Telegram API Hash: ")?,
                 };
                 let tg = app.connect_telegram_with_creds(api_id, &hash).await?;
+                let mut last_url: Option<String> = None;
                 loop {
-                    match app.poll_qr_once(&tg).await? {
+                    let step = match app.poll_qr_once(&tg).await {
+                        Ok(s) => s,
+                        Err(e) if e.to_string().contains("AUTH_TOKEN_EXPIRED") => {
+                            println!("QR code expired, generating a fresh one...");
+                            last_url = None;
+                            continue;
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
+                    match step {
                         QrLoginStep::Pending { login_url, .. } => {
-                            let code = QrCode::new(login_url.as_bytes())?;
-                            let rendered = code
-                                .render::<unicode::Dense1x2>()
-                                .dark_color(unicode::Dense1x2::Light)
-                                .light_color(unicode::Dense1x2::Dark)
-                                .build();
-                            println!(
-                                "\nScan with Telegram (Settings -> Devices -> Link Desktop Device):\n{rendered}\nURL: {login_url}\n"
-                            );
-                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            if last_url.as_deref() != Some(login_url.as_str()) {
+                                let code = QrCode::new(login_url.as_bytes())?;
+                                let rendered = code
+                                    .render::<unicode::Dense1x2>()
+                                    .dark_color(unicode::Dense1x2::Light)
+                                    .light_color(unicode::Dense1x2::Dark)
+                                    .build();
+                                println!(
+                                    "\nScan with Telegram (Settings -> Devices -> Link Desktop Device):\n{rendered}\nURL: {login_url}\nWaiting for scan..."
+                                );
+                                last_url = Some(login_url);
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
                         }
                         QrLoginStep::PasswordRequired => {
                             let pwd = prompt_secret("2FA password: ")?;
@@ -537,6 +564,7 @@ async fn main() -> Result<()> {
             if read_only {
                 app.config.mount.read_only = true;
             }
+            unlock_encryption_if_needed(&app).await?;
             let mp = mount_point.unwrap_or_else(|| app.config.mount.default_mount_point.clone());
             let fs = app.build_vfs().await?;
             let cfg = app.config.mount.clone();
@@ -547,6 +575,7 @@ async fn main() -> Result<()> {
             .await??;
         }
         Commands::Serve { port, print_token } => {
+            unlock_encryption_if_needed(&app).await?;
             if print_token {
                 let tok = app.get_or_create_api_token().await?;
                 println!("Bearer token (keep secret): {}", tok.as_str());

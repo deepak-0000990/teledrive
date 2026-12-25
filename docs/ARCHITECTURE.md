@@ -91,9 +91,9 @@ flowchart TD
 ### 2. Telegram MTProto & Crate Feasibility
 - **`grammers-client` / `grammers-session` / `grammers-mtsender` / `grammers-tl-types` 0.12.0**:
   - Pure Rust MTProto; no TDLib C++ build required.
-  - Persistent sessions via `SqliteSession`.
-  - Phone + code + 2FA login via `request_login_code`, `sign_in`, `check_password`.
-  - QR login via raw TL `auth.exportLoginToken` / `auth.importLoginToken` + `base64url` `tg://login?token=...` deep link.
+  - Persistent sessions via owner-restricted `FileSession` (JSON with `0600` Unix permissions; avoids `libsql-ffi` / `sqlx-sqlite` C symbol collision).
+  - Phone + code + 2FA login via `auth.sendCode`, `auth.signIn`, and `check_password` (both phone and QR flows persist the self peer via `finish_login`).
+  - QR login via raw TL `auth.exportLoginToken` / `auth.importLoginToken` (with `invoke_in_dc` + `set_home_dc_id` on `MigrateTo`) + `base64url` `tg://login?token=...` deep link and auto-refresh on `AUTH_TOKEN_EXPIRED`.
   - Private channel creation via `channels.createChannel` (`broadcast: true`, `megagroup: false`).
   - Range reads via raw TL `upload.getFile` aligned to Telegram's 4 KiB offset/limit constraints (1 MiB max per RPC).
   - Rate-limit handling parses `FLOOD_WAIT_<n>` errors and applies bounded retry with jitter.
@@ -102,7 +102,7 @@ flowchart TD
 - **Linux (`fuser` 0.23.0)**: communicates directly with `/dev/fuse` and invokes `fusermount3` for unprivileged mount/unmount. Uses `&self` thread-safe `Filesystem` trait with a dedicated Tokio runtime handle bridged via `rt.block_on(...)` from FUSE worker threads.
 - **Windows (`winfsp` 0.13.3+winfsp-2.1)**: delay-loads `winfsp-x64.dll` via `build.rs`. Implements `FileSystemContext` mapping NT paths, `FILE_STANDARD_INFO`/`FILE_BASIC_INFO`, directory enumeration, create/read/write/rename/delete/cleanup/flush onto the exact same `VirtualFs` trait.
 
-### 4. Metadata Database (SQLite via SQLx 0.9)
+### 4. Metadata Database (SQLite via SQLx 0.8)
 Tables created by `crates/storage/migrations/0001_initial.sql`:
 - `accounts`
 - `storage_channels`
@@ -130,3 +130,38 @@ WAL mode, foreign keys (`PRAGMA foreign_keys = ON`), busy timeout, and atomic tr
 - **Linux FUSE 3**: requires `/dev/fuse` and `fusermount3`. Extended attributes, hard links, symlinks, and POSIX `flock`/`fcntl` locks are intentionally unsupported/stubbed (`ENOSYS`/`EOPNOTSUPP`) to match cloud object semantics.
 - **Windows WinFsp**: requires WinFsp runtime driver installed. Windows Explorer aggressively reads thumbnails, `desktop.ini`, and `Thumbs.db`; filtering/caching metadata minimizes Telegram RPC storms. Case-insensitive path lookup compatibility is handled in the Windows adapter.
 - **Cross-compilation**: WinFsp linking and runtime tests require a Windows 10/11 host with WinFsp SDK installed.
+
+## CI/CD Pipeline
+
+```mermaid
+flowchart LR
+    PUSH["Push / PR to main"] --> CI["ci.yml"]
+    TAG["Tag push v*"] --> REL["release.yml"]
+
+    subgraph CI_JOBS["CI (ci.yml)"]
+        LINUX_CI["rust-linux<br/>fmt, clippy, test, doc"]
+        WIN_CI["rust-windows<br/>WinFsp 2.1 SDK, clippy, test"]
+        UI_CI["desktop-frontend<br/>npm install, tsc, vite build"]
+        AUDIT["audit (advisory)<br/>cargo audit"]
+    end
+
+    CI --> LINUX_CI
+    CI --> WIN_CI
+    CI --> UI_CI
+    CI --> AUDIT
+
+    subgraph REL_JOBS["Release (release.yml)"]
+        BL["build-linux<br/>tar.gz + sha256"]
+        BW["build-windows<br/>zip + NSIS installer + sha256"]
+        PUB["publish<br/>SHA256SUMS.txt + GitHub Release"]
+    end
+
+    REL --> BL
+    REL --> BW
+    BL --> PUB
+    BW --> PUB
+```
+
+- **`.github/workflows/ci.yml`** validates Linux, Windows (with WinFsp 2.1 Developer SDK), the Tauri frontend TypeScript/Vite build, and runs an advisory `cargo audit`.
+- **`.github/workflows/release.yml`** builds release binaries on `v*` tags (or manual dispatch), smoke-tests `--version`, packages platform archives plus the Windows NSIS installer, and publishes a GitHub Release with `SHA256SUMS.txt`.
+- **`.github/dependabot.yml`** schedules weekly dependency updates for Cargo (`/`), GitHub Actions (`/`), and npm (`/desktop`).

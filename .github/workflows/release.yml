@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Build CLI (Linux x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            fuse3 \
+            libfuse3-dev \
+            libsecret-1-dev \
+            libssl-dev \
+            libsqlite3-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p tele2drive-cli
+
+      - name: Smoke test binary
+        run: ./target/release/tele2drive --version
+
+      - name: Package release archive
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${REF_NAME//\//-}"
+          PKG="tele2drive-${VERSION}-x86_64-linux"
+          mkdir -p "dist/${PKG}"
+          cp target/release/tele2drive "dist/${PKG}/tele2drive"
+          cp README.md ATTRIBUTION.md "dist/${PKG}/"
+          chmod +x "dist/${PKG}/tele2drive"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          rm -rf "dist/${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build CLI & Installer (Windows x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install WinFsp (Runtime + Developer SDK)
+        shell: powershell
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP "winfsp-2.1.25156.msi"
+          Invoke-WebRequest -Uri "https://github.com/winfsp/winfsp/releases/download/v2.1/winfsp-2.1.25156.msi" -OutFile $msi
+          $proc = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart ADDLOCAL=ALL" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "WinFsp MSI install failed with exit code $($proc.ExitCode)"
+          }
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked -p tele2drive-cli
+
+      - name: Smoke test binary
+        shell: powershell
+        run: .\target\release\tele2drive.exe --version
+
+      - name: Ensure NSIS is installed
+        shell: powershell
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files (x86)\NSIS"
+          }
+
+      - name: Package zip and NSIS installer
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        shell: powershell
+        run: |
+          $version = $env:REF_NAME -replace '[\\/]', '-'
+          $pkg = "tele2drive-$version-x86_64-windows"
+          $stage = Join-Path "dist" $pkg
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\tele2drive.exe", "README.md", "ATTRIBUTION.md" -Destination $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$pkg.zip" -Force
+          Remove-Item -Recurse -Force $stage
+
+          makensis packaging\windows\tele2drive.nsi
+          $setupName = "tele2drive-$version-x86_64-windows-setup.exe"
+          Move-Item -Force "packaging\windows\Tele2Drive-RS-Setup.exe" "dist\$setupName"
+
+          foreach ($file in @("$pkg.zip", $setupName)) {
+            $hash = (Get-FileHash "dist\$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $file" | Out-File -FilePath "dist\$file.sha256" -Encoding ascii -NoNewline
+          }
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate consolidated checksums
+        run: |
+          cd dist
+          rm -f *.sha256 SHA256SUMS.txt
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

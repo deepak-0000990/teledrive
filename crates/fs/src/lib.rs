@@ -101,7 +101,11 @@ impl InodeTable {
 
     fn rename(&mut self, from: &VirtualPath, to: &VirtualPath) {
         if let Some(ino) = self.path_to_ino.remove(from.as_str()) {
-            self.path_to_ino.insert(to.as_str().to_string(), ino);
+            if let Some(replaced_ino) = self.path_to_ino.insert(to.as_str().to_string(), ino)
+                && replaced_ino != ino
+            {
+                self.ino_to_path.remove(&replaced_ino);
+            }
             self.ino_to_path.insert(ino, to.clone());
         }
     }
@@ -165,8 +169,9 @@ impl Tele2DriveFs {
         }
     }
 
-    fn new_staging_path(&self, fh: u64) -> PathBuf {
-        self.staging_dir.join(format!("write-fh-{fh}.stage"))
+    fn new_staging_path(&self, _fh: u64) -> PathBuf {
+        self.staging_dir
+            .join(format!("write-{}.stage", uuid::Uuid::new_v4()))
     }
 }
 
@@ -275,6 +280,9 @@ impl VirtualFs for Tele2DriveFs {
 
     async fn create_file(&self, path: &VirtualPath) -> Result<FileAttrInfo> {
         self.ensure_writable()?;
+        if self.encrypt_default && !self.transfer.is_cipher_unlocked() {
+            return Err(Error::CryptoLocked);
+        }
         let parent = path.parent().unwrap_or_else(VirtualPath::root);
         let folder = self.db.ensure_folder(&self.channel_db_id, &parent).await?;
         let name = path
@@ -388,6 +396,9 @@ impl VirtualFs for Tele2DriveFs {
 
     async fn open_write(&self, path: &VirtualPath, truncate: bool) -> Result<u64> {
         self.ensure_writable()?;
+        if truncate && self.encrypt_default && !self.transfer.is_cipher_unlocked() {
+            return Err(Error::CryptoLocked);
+        }
         let existing = self
             .db
             .get_file_by_path(&self.channel_db_id, path.as_str())
@@ -550,7 +561,15 @@ impl VirtualFs for Tele2DriveFs {
                 encrypt,
                 CancellationToken::new(),
             )
-            .await?;
+            .await
+            .inspect_err(|e| {
+                tracing::error!(
+                    path = %path,
+                    error = %e,
+                    stage = %stage_path.display(),
+                    "failed to upload staged file to Telegram"
+                );
+            })?;
 
         if let Some(h) = self.handles.write().get_mut(&fh) {
             h.file_record = Some(rec);
@@ -581,7 +600,15 @@ impl VirtualFs for Tele2DriveFs {
                         enc,
                         CancellationToken::new(),
                     )
-                    .await?;
+                    .await
+                    .inspect_err(|e| {
+                        tracing::error!(
+                            path = %h.path,
+                            error = %e,
+                            stage = %stage_path.display(),
+                            "failed to upload staged file on release; staging file preserved"
+                        );
+                    })?;
             }
             if let Some(stage_path) = h.staging_path {
                 let _ = std::fs::remove_file(stage_path);

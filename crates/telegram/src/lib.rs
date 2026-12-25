@@ -6,6 +6,8 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use grammers_client::Client;
 use grammers_mtsender::SenderPool;
+use grammers_session::Session;
+use grammers_session::types::{PeerAuth, PeerInfo};
 use grammers_tl_types as tl;
 use session::FileSession;
 use std::io::Cursor;
@@ -50,6 +52,7 @@ pub struct TelegramUserInfo {
 /// Maintains a persistent owner-restricted session file and a background `SenderPool` runner.
 pub struct TelegramClient {
     client: Client,
+    session: Arc<FileSession>,
     api_id: i32,
     api_hash: String,
     session_path: PathBuf,
@@ -75,6 +78,7 @@ impl TelegramClient {
 
         Ok(Self {
             client,
+            session,
             api_id,
             api_hash,
             session_path,
@@ -133,11 +137,7 @@ impl TelegramClient {
             .await;
 
         match res {
-            Ok(_) => {
-                restrict_file_permissions(&self.session_path);
-                let me = self.get_me().await?;
-                Ok(Some(me))
-            }
+            Ok(auth) => Ok(Some(self.finish_login(auth).await?)),
             Err(e) => {
                 let msg = e.to_string();
                 if msg.contains("SESSION_PASSWORD_NEEDED") {
@@ -199,6 +199,38 @@ impl TelegramClient {
         self.get_me().await
     }
 
+    async fn finish_login(&self, auth: tl::enums::auth::Authorization) -> Result<TelegramUserInfo> {
+        match auth {
+            tl::enums::auth::Authorization::Authorization(a) => match a.user {
+                tl::enums::User::User(u) => {
+                    self.session
+                        .cache_peer(PeerInfo::User {
+                            id: u.id,
+                            auth: u.access_hash.map(PeerAuth::from_hash),
+                            bot: Some(u.bot),
+                            is_self: Some(true),
+                        })
+                        .await
+                        .map_err(|e| {
+                            Error::Telegram(format!("failed to persist user peer: {e}"))
+                        })?;
+                    restrict_file_permissions(&self.session_path);
+                    Ok(TelegramUserInfo {
+                        user_id: u.id,
+                        username: u.username,
+                        first_name: u.first_name.unwrap_or_default(),
+                        last_name: u.last_name,
+                        phone: u.phone,
+                    })
+                }
+                tl::enums::User::Empty(_) => self.get_me().await,
+            },
+            tl::enums::auth::Authorization::SignUpRequired(_) => Err(Error::AuthRequired(
+                "Telegram account sign-up is required before logging in".into(),
+            )),
+        }
+    }
+
     /// Poll or initiate QR-code authentication using MTProto `auth.exportLoginToken`.
     pub async fn poll_qr_login(&self) -> Result<QrLoginStep> {
         let res = self
@@ -219,26 +251,36 @@ impl TelegramClient {
                 })
             }
             Ok(tl::enums::auth::LoginToken::MigrateTo(m)) => {
+                debug!(target_dc = m.dc_id, "migrating home DC for QR login");
                 let imported = self
                     .client
-                    .invoke(&tl::functions::auth::ImportLoginToken { token: m.token })
+                    .invoke_in_dc(
+                        m.dc_id,
+                        &tl::functions::auth::ImportLoginToken { token: m.token },
+                    )
                     .await;
                 match imported {
-                    Ok(tl::enums::auth::LoginToken::Success(_)) => {
-                        restrict_file_permissions(&self.session_path);
-                        Ok(QrLoginStep::Authorized(self.get_me().await?))
+                    Ok(tl::enums::auth::LoginToken::Success(s)) => {
+                        self.session.set_home_dc_id(m.dc_id).await.map_err(|e| {
+                            Error::Telegram(format!("failed to update home DC: {e}"))
+                        })?;
+                        Ok(QrLoginStep::Authorized(
+                            self.finish_login(s.authorization).await?,
+                        ))
                     }
                     Err(e) if e.to_string().contains("SESSION_PASSWORD_NEEDED") => {
+                        self.session.set_home_dc_id(m.dc_id).await.map_err(|e| {
+                            Error::Telegram(format!("failed to update home DC: {e}"))
+                        })?;
                         Ok(QrLoginStep::PasswordRequired)
                     }
                     Ok(_) => Ok(QrLoginStep::PasswordRequired),
                     Err(e) => Err(map_tg_error(e)),
                 }
             }
-            Ok(tl::enums::auth::LoginToken::Success(_)) => {
-                restrict_file_permissions(&self.session_path);
-                Ok(QrLoginStep::Authorized(self.get_me().await?))
-            }
+            Ok(tl::enums::auth::LoginToken::Success(s)) => Ok(QrLoginStep::Authorized(
+                self.finish_login(s.authorization).await?,
+            )),
             Err(e) if e.to_string().contains("SESSION_PASSWORD_NEEDED") => {
                 Ok(QrLoginStep::PasswordRequired)
             }
@@ -351,6 +393,14 @@ impl BlobTransport for TelegramClient {
             .await
             .map_err(map_tg_error)?;
 
+        let mime_type = if filename.ends_with(".chunk") {
+            "application/octet-stream".to_string()
+        } else {
+            mime_guess::from_path(filename)
+                .first_or_octet_stream()
+                .to_string()
+        };
+
         let msg = self
             .client
             .invoke(&tl::functions::messages::SendMedia {
@@ -370,7 +420,7 @@ impl BlobTransport for TelegramClient {
                         spoiler: false,
                         file: uploaded_file.raw,
                         thumb: None,
-                        mime_type: "application/octet-stream".to_string(),
+                        mime_type,
                         attributes: vec![tl::enums::DocumentAttribute::Filename(
                             tl::types::DocumentAttributeFilename {
                                 file_name: filename.to_string(),

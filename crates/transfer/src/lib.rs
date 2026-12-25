@@ -50,6 +50,11 @@ impl TransferEngine {
         }
     }
 
+    /// Returns true if the configured encryption cipher is currently unlocked.
+    pub fn is_cipher_unlocked(&self) -> bool {
+        self.cipher.is_unlocked()
+    }
+
     /// Execute an async operation with exponential backoff + Telegram FLOOD_WAIT handling.
     async fn with_retry<T, F, Fut>(
         &self,
@@ -182,6 +187,7 @@ impl TransferEngine {
         let done_bytes = Arc::new(AtomicU64::new(0));
         let done_chunks = Arc::new(AtomicU32::new(0));
         let local_path_arc = Arc::new(local_path.to_path_buf());
+        let file_name_arc = Arc::new(name.clone());
 
         // Pre-check if replacing an existing file at remote_path
         let existing_version = self
@@ -200,6 +206,7 @@ impl TransferEngine {
                 let file_id = file_id.clone();
                 let ch = channel_info.clone();
                 let lp = local_path_arc.clone();
+                let fn_arc = file_name_arc.clone();
                 let done_bytes = done_bytes.clone();
                 let done_chunks = done_chunks.clone();
 
@@ -239,9 +246,16 @@ impl TransferEngine {
                     let cipher_size = payload.len() as u64;
                     let payload_bytes = Bytes::from(payload);
 
-                    // Non-sensitive remote filename/caption protects privacy when encrypted
-                    let remote_name = format!("t2d-{file_id}-{idx:06}.chunk");
-                    let caption = format!("t2d:v1:{file_id}:{idx}");
+                    // Keep remote names opaque when encrypted or split into multiple chunks.
+                    // Unencrypted single-chunk uploads preserve the real filename so they are viewable in Telegram.
+                    let (remote_name, caption) = if !encrypt && chunk_count == 1 {
+                        (fn_arc.as_str().to_string(), String::new())
+                    } else {
+                        (
+                            format!("t2d-{file_id}-{idx:06}.chunk"),
+                            format!("t2d:v1:{file_id}:{idx}"),
+                        )
+                    };
                     let transport = engine.transport.clone();
                     let uploaded = engine
                         .with_retry(&cancel, "upload_chunk", || {
@@ -615,6 +629,7 @@ mod tests {
     struct InMemTransport {
         next_id: AtomicU32,
         msgs: Mutex<HashMap<i32, Bytes>>,
+        meta: Mutex<HashMap<i32, (String, String)>>,
     }
 
     #[async_trait::async_trait]
@@ -622,13 +637,16 @@ mod tests {
         async fn upload_bytes(
             &self,
             ch: &ChannelInfo,
-            _: &str,
-            _: &str,
+            filename: &str,
+            caption: &str,
             data: Bytes,
         ) -> Result<UploadedBlob> {
             let id = self.next_id.fetch_add(1, Ordering::Relaxed) as i32;
             let size = data.len() as u64;
             self.msgs.lock().insert(id, data);
+            self.meta
+                .lock()
+                .insert(id, (filename.to_string(), caption.to_string()));
             Ok(UploadedBlob {
                 telegram_channel_id: ch.telegram_channel_id,
                 telegram_message_id: id,
@@ -739,6 +757,7 @@ mod tests {
         let transport = Arc::new(InMemTransport {
             next_id: AtomicU32::new(1),
             msgs: Mutex::new(HashMap::new()),
+            meta: Mutex::new(HashMap::new()),
         });
         let cfg = TransferConfig {
             chunk_size_bytes: 256 * 1024,
@@ -859,6 +878,7 @@ mod tests {
         let transport = Arc::new(InMemTransport {
             next_id: AtomicU32::new(1),
             msgs: Mutex::new(HashMap::new()),
+            meta: Mutex::new(HashMap::new()),
         });
         let cfg = TransferConfig {
             chunk_size_bytes: 256 * 1024,
@@ -1045,5 +1065,106 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Crypto(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn remote_naming_preserves_filename_only_for_unencrypted_single_chunk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, transport, cache, _, ch_info, _) = setup_engine(&tmp, "pw").await;
+        let crypto = CryptoContext::new_locked();
+        let (enc_meta, mk) = MasterKeyManager::initialize(
+            "a1",
+            "k",
+            "pw",
+            KdfParams {
+                memory_kib: 8_192,
+                iterations: 1,
+                parallelism: 1,
+            },
+            None,
+        )
+        .unwrap();
+        db.upsert_encryption_metadata(&enc_meta).await.unwrap();
+        crypto.set_unlocked(enc_meta.id, mk);
+
+        let raw_transport = Arc::new(InMemTransport {
+            next_id: AtomicU32::new(1),
+            msgs: Mutex::new(HashMap::new()),
+            meta: Mutex::new(HashMap::new()),
+        });
+        let _ = transport;
+        let engine = TransferEngine::new(
+            db,
+            raw_transport.clone(),
+            Arc::new(crypto),
+            cache,
+            TransferConfig {
+                chunk_size_bytes: 1024,
+                max_concurrent_uploads: 2,
+                max_concurrent_downloads: 2,
+                max_retries: 0,
+                retry_base_delay_ms: 10,
+                verify_checksums: true,
+            },
+            10,
+        );
+
+        // 1. Unencrypted single-chunk keeps real filename and empty caption
+        let small = tmp.path().join("photo.jpg");
+        std::fs::write(&small, b"small raw jpeg").unwrap();
+        let r1 = engine
+            .upload_file(
+                "a1",
+                "c1",
+                &ch_info,
+                &small,
+                &VirtualPath::parse("/photo.jpg").unwrap(),
+                false,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.chunk_count, 1);
+        let (name1, cap1) = raw_transport.meta.lock().get(&1).unwrap().clone();
+        assert_eq!(name1, "photo.jpg");
+        assert!(cap1.is_empty());
+
+        // 2. Encrypted single-chunk stays opaque .chunk
+        let r2 = engine
+            .upload_file(
+                "a1",
+                "c1",
+                &ch_info,
+                &small,
+                &VirtualPath::parse("/secret.jpg").unwrap(),
+                true,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let (name2, cap2) = raw_transport.meta.lock().get(&2).unwrap().clone();
+        assert_eq!(name2, format!("t2d-{}-000000.chunk", r2.id));
+        assert_eq!(cap2, format!("t2d:v1:{}:0", r2.id));
+
+        // 3. Unencrypted multi-chunk stays opaque .chunk
+        let large = tmp.path().join("video.mp4");
+        std::fs::write(&large, vec![7u8; 2500]).unwrap();
+        let r3 = engine
+            .upload_file(
+                "a1",
+                "c1",
+                &ch_info,
+                &large,
+                &VirtualPath::parse("/video.mp4").unwrap(),
+                false,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3.chunk_count, 3);
+        let (name3, cap3) = raw_transport.meta.lock().get(&3).unwrap().clone();
+        assert!(name3.starts_with(&format!("t2d-{}-", r3.id)));
+        assert!(name3.ends_with(".chunk"));
+        assert!(cap3.starts_with(&format!("t2d:v1:{}:", r3.id)));
     }
 }

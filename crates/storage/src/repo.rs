@@ -407,15 +407,22 @@ impl Database {
             .to_string();
 
         if let Some(file) = self.get_file_by_path(channel_id, from.as_str()).await? {
-            // Remove any soft-deleted tombstone occupying target path so UNIQUE holds cleanly
-            sqlx::query(
-                "DELETE FROM files WHERE channel_id = ? AND virtual_path = ? AND is_deleted = 1",
-            )
-            .bind(channel_id)
-            .bind(to.as_str())
-            .execute(self.pool())
-            .await
-            .map_err(map_err)?;
+            if self
+                .get_folder_by_path(channel_id, to.as_str())
+                .await?
+                .is_some()
+            {
+                return Err(Error::IsADirectory(to.to_string()));
+            }
+            let mut tx = self.pool().begin().await.map_err(map_err)?;
+            // Atomically replace any existing target file (active or soft-deleted) per POSIX rename(2).
+            sqlx::query("DELETE FROM files WHERE channel_id = ? AND virtual_path = ? AND id != ?")
+                .bind(channel_id)
+                .bind(to.as_str())
+                .bind(&file.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_err)?;
             sqlx::query(
                 "UPDATE files SET folder_id = ?, name = ?, virtual_path = ?, version = version + 1, modified_at = ? WHERE id = ?",
             )
@@ -424,9 +431,10 @@ impl Database {
             .bind(to.as_str())
             .bind(Utc::now().to_rfc3339())
             .bind(&file.id)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await
             .map_err(map_err)?;
+            tx.commit().await.map_err(map_err)?;
             self.bump_local_revision(channel_id).await?;
             return Ok(());
         }
@@ -1275,6 +1283,89 @@ mod tests {
                 .await
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_file_replaces_existing_target_atomically() {
+        let db = Database::open_in_memory().await.unwrap();
+        let now = Utc::now();
+        let acc = Account {
+            id: "acc1".into(),
+            telegram_user_id: Some(123),
+            phone_masked: Some("+1***".into()),
+            username: Some("u".into()),
+            display_name: Some("U".into()),
+            api_id: 1,
+            session_ref: "s".into(),
+            active: true,
+            created_at: now,
+            updated_at: now,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_channel(&StorageChannel {
+            id: "ch1".into(),
+            account_id: "acc1".into(),
+            telegram_channel_id: 99,
+            access_hash: 1,
+            title: "T".into(),
+            index_message_id: None,
+            is_default: true,
+            last_verified_at: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+        let make_file = |id: &str, name: &str, path: &str, size: u64| FileRecord {
+            id: id.into(),
+            channel_id: "ch1".into(),
+            folder_id: None,
+            name: name.into(),
+            virtual_path: path.into(),
+            size_bytes: size,
+            plain_size_bytes: size,
+            mime_type: "image/jpeg".into(),
+            sha256: id.into(),
+            chunk_size: 16 * 1024 * 1024,
+            chunk_count: 1,
+            is_encrypted: true,
+            encryption_id: None,
+            telegram_message_id: None,
+            version: 1,
+            is_deleted: false,
+            imported: false,
+            created_at: now,
+            modified_at: now,
+            accessed_at: now,
+        };
+        db.upsert_file(&make_file("old", "photo.jpg", "/photo.jpg", 10))
+            .await
+            .unwrap();
+        db.upsert_file(&make_file("tmp", "photo.jpg.part", "/photo.jpg.part", 20))
+            .await
+            .unwrap();
+
+        db.rename_entry(
+            "ch1",
+            &VirtualPath::parse("/photo.jpg.part").unwrap(),
+            &VirtualPath::parse("/photo.jpg").unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let replaced = db
+            .get_file_by_path("ch1", "/photo.jpg")
+            .await
+            .unwrap()
+            .expect("replaced file should exist");
+        assert_eq!(replaced.id, "tmp");
+        assert_eq!(replaced.plain_size_bytes, 20);
+        assert!(
+            db.get_file_by_path("ch1", "/photo.jpg.part")
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }
