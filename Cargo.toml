@@ -75,7 +75,7 @@ grammers-mtsender = "0.12.0"
 grammers-tl-types = "0.12.0"
 
 # Cryptography & security
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 argon2 = "0.5"
 sha2 = "0.10"
 rand = "0.8"
