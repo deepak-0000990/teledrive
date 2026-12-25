@@ -66,7 +66,7 @@ flate2 = "1.1"
 mime_guess = "2.0"
 
 # Database
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "chrono", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "chrono", "uuid"] }
 
 # Telegram MTProto (pinned to verified crates.io 0.12.x ecosystem)
 grammers-client = "0.12.0"
