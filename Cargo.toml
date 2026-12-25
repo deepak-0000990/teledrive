@@ -76,7 +76,7 @@ grammers-tl-types = "0.12.0"
 
 # Cryptography & security
 aes-gcm = "0.10"
-argon2 = "0.5"
+argon2 = "0.6"
 sha2 = "0.10"
 rand = "0.8"
 zeroize = { version = "1.8", features = ["derive"] }
