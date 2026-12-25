@@ -4,10 +4,10 @@
 //! `tele2drive_fs::VirtualFs` trait.
 
 use fuser::{
-    Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
-    Mode, MountOption, OpenFlags, Owner, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory,
-    ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, SecurityContext,
-    SessionACL, SetAttr,
+    AccessFlags, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
+    INodeNo, Mode, MountOption, OpenFlags, Owner, ReplyAttr, ReplyCreate, ReplyData,
+    ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs, ReplyStatx, ReplyWrite,
+    ReplyXattr, Request, SecurityContext, SessionACL, SetAttr, StatxMask,
 };
 use std::ffi::OsStr;
 use std::path::Path;
@@ -107,6 +107,43 @@ impl Filesystem for FuseAdapter {
             Ok(info) => reply.attr(&TTL, &self.to_fuse_attr(&info)),
             Err(e) => reply.error(Self::map_err(e)),
         }
+    }
+
+    fn statx(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: Option<FileHandle>,
+        _mask: StatxMask,
+        reply: ReplyStatx,
+    ) {
+        // Returning ENOSYS permanently disables FUSE_STATX on this connection; kernel uses getattr.
+        reply.error(Errno::ENOSYS);
+    }
+
+    fn getxattr(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _name: &OsStr,
+        _size: u32,
+        reply: ReplyXattr,
+    ) {
+        // Extended attributes are unsupported on Telegram-backed storage.
+        reply.error(Errno::ENOSYS);
+    }
+
+    fn access(&self, _req: &Request, ino: INodeNo, mask: AccessFlags, reply: ReplyEmpty) {
+        let Some(vp) = self.fs.path_for_inode(ino.0) else {
+            return reply.error(Errno::ENOENT);
+        };
+        if let Err(e) = self.rt.block_on(self.fs.getattr(&vp)) {
+            return reply.error(Self::map_err(e));
+        }
+        if self.fs.read_only() && mask.contains(AccessFlags::W_OK) {
+            return reply.error(Errno::EROFS);
+        }
+        reply.ok();
     }
 
     fn setattr(
@@ -255,10 +292,13 @@ impl Filesystem for FuseAdapter {
         name: &OsStr,
         newparent: INodeNo,
         newname: &OsStr,
-        _flags: fuser::RenameFlags,
+        flags: fuser::RenameFlags,
         _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
+        if flags.contains(fuser::RenameFlags::RENAME_EXCHANGE) {
+            return reply.error(Errno::ENOSYS);
+        }
         let from = match self.child_path(parent, name) {
             Ok(p) => p,
             Err(e) => return reply.error(e),
@@ -267,6 +307,11 @@ impl Filesystem for FuseAdapter {
             Ok(p) => p,
             Err(e) => return reply.error(e),
         };
+        if flags.contains(fuser::RenameFlags::RENAME_NOREPLACE)
+            && self.rt.block_on(self.fs.getattr(&to)).is_ok()
+        {
+            return reply.error(Errno::EEXIST);
+        }
         match self.rt.block_on(self.fs.rename(&from, &to)) {
             Ok(()) => reply.ok(),
             Err(e) => reply.error(Self::map_err(e)),

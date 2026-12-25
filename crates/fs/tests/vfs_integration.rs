@@ -211,3 +211,96 @@ async fn vfs_full_posix_lifecycle_encrypted() {
     fs.rmdir(&dir).await.unwrap();
     assert!(fs.readdir(&VirtualPath::root()).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn vfs_refuses_create_when_encryption_locked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open_in_memory().await.unwrap();
+    let now = Utc::now();
+    db.upsert_account(&Account {
+        id: "acc".into(),
+        telegram_user_id: Some(1),
+        phone_masked: None,
+        username: None,
+        display_name: None,
+        api_id: 1,
+        session_ref: "s".into(),
+        active: true,
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+    .unwrap();
+    db.upsert_channel(&StorageChannel {
+        id: "ch".into(),
+        account_id: "acc".into(),
+        telegram_channel_id: 12345,
+        access_hash: 999,
+        title: "Vault".into(),
+        index_message_id: None,
+        is_default: true,
+        last_verified_at: None,
+        created_at: now,
+    })
+    .await
+    .unwrap();
+
+    let crypto = CryptoContext::new_locked();
+    let cache =
+        Arc::new(ChunkCache::open(tmp.path().join("cache"), 4 * 1024 * 1024, true).unwrap());
+    let transport: Arc<dyn BlobTransport> = Arc::new(TestTransport {
+        next_id: AtomicI32::new(1),
+        blobs: Mutex::new(HashMap::new()),
+    });
+    let transfer = TransferEngine::new(
+        db.clone(),
+        transport.clone(),
+        Arc::new(crypto),
+        cache.clone(),
+        TransferConfig {
+            chunk_size_bytes: 256 * 1024,
+            max_concurrent_uploads: 2,
+            max_concurrent_downloads: 2,
+            max_retries: 2,
+            retry_base_delay_ms: 5,
+            verify_checksums: true,
+        },
+        10,
+    );
+    let fs = Tele2DriveFs::new(
+        db.clone(),
+        transport,
+        transfer,
+        cache,
+        tmp.path().join("staging"),
+        "acc".into(),
+        "ch".into(),
+        ChannelInfo {
+            telegram_channel_id: 12345,
+            access_hash: 999,
+            title: "Vault".into(),
+            is_broadcast: true,
+        },
+        true,
+        false,
+    )
+    .unwrap();
+
+    let file_p = VirtualPath::parse("/secret.txt").unwrap();
+    let err = fs.create_file(&file_p).await.unwrap_err();
+    assert!(
+        matches!(err, tele2drive_core::Error::CryptoLocked),
+        "unexpected error: {err}"
+    );
+    assert!(
+        db.get_file_by_path("ch", file_p.as_str())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let open_err = fs.open_write(&file_p, true).await.unwrap_err();
+    assert!(
+        matches!(open_err, tele2drive_core::Error::CryptoLocked),
+        "unexpected error: {open_err}"
+    );
+}

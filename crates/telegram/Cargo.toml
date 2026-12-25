@@ -14,6 +14,7 @@ grammers-client.workspace = true
 grammers-mtsender.workspace = true
 grammers-session.workspace = true
 grammers-tl-types.workspace = true
+mime_guess.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tele2drive-core.workspace = true
